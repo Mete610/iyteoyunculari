@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { supabase } from '../supabaseClient';
+import { apiClient } from '../apiClient';
 
 const JoinCommunity: React.FC = () => {
     const [loading, setLoading] = useState(false);
@@ -17,21 +17,29 @@ const JoinCommunity: React.FC = () => {
         setLoading(true);
 
         const payload = {
-            full_name: formData.fullName,
-            student_id: formData.studentId,
+            fullName: formData.fullName,
+            studentId: formData.studentId,
             phone: formData.phone,
             email: formData.email
         };
 
-        const { error } = await supabase.from('members').insert([payload]);
+        try {
+            await apiClient.post('/api/join', payload);
 
-        if (error) {
-            alert('Hata oluştu: ' + error.message);
-        } else {
+            // Trigger the email notification asynchronously
+            try {
+                await apiClient.post('/api/join-notification', payload);
+            } catch (notifErr) {
+                console.error('Email notification failed:', notifErr);
+            }
+
             alert('Aramıza hoş geldin! Başvurunu aldık.');
             setFormData({ fullName: '', studentId: '', phone: '', email: '' });
+        } catch (error: any) {
+            alert('Hata oluştu: ' + error.message);
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
