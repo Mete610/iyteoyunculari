@@ -1,18 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { supabase } from '../../supabaseClient';
 import { useNavigate, Link } from 'react-router-dom';
 import { LogOut, Settings, PlusCircle, Trash2, Edit2, X, Save, ArrowLeft, ToggleLeft, ToggleRight, Users, Ticket, Image as ImageIcon, Calendar, Download, UploadCloud } from 'lucide-react';
+import { apiClient, removeAuthToken } from '../../apiClient';
 import type { Play } from '../../types';
-
-interface Setting {
-    key: string;
-    value: any; // Allow string | boolean
-}
 
 const AdminPanel: React.FC = () => {
     const navigate = useNavigate();
     const [loading, setLoading] = useState(true);
-    const [session, setSession] = useState<any>(null);
+    const [userEmail, setUserEmail] = useState<string>('iytetiyatrotoplulugu@gmail.com');
     const [plays, setPlays] = useState<Play[]>([]);
 
     // Ayarlar State'i
@@ -58,21 +53,38 @@ const AdminPanel: React.FC = () => {
 
     // Verileri Yükle
     const fetchData = async () => {
-        setLoading(true);
-        // Oyunları Çek
-        const { data: playsData } = await supabase.from('plays').select('*').order('id', { ascending: false });
-        if (playsData) setPlays(playsData);
+        try {
+            setLoading(true);
 
-        // Ayarları Çek
-        const { data: settingsData } = await supabase.from('settings').select('*');
-        if (settingsData) {
-            const newSettings: { [key: string]: any } = {};
-            (settingsData as Setting[]).forEach((s) => {
-                newSettings[s.key] = s.value;
-            });
-            setSettings(prev => ({ ...prev, ...newSettings }));
+            // Verify Auth First
+            const verify = await apiClient.get('/api/auth/verify');
+            if (!verify.success) {
+                removeAuthToken();
+                navigate('/login');
+                return;
+            }
+            if (verify.user?.email) {
+                setUserEmail(verify.user.email);
+            }
+
+            // Oyunları Çek
+            const playsRes = await apiClient.get('/api/plays');
+            if (playsRes.success && playsRes.data) {
+                setPlays(playsRes.data);
+            }
+
+            // Ayarları Çek
+            const settingsRes = await apiClient.get('/api/settings');
+            if (settingsRes.success && settingsRes.data) {
+                setSettings(prev => ({ ...prev, ...settingsRes.data }));
+            }
+        } catch (err) {
+            console.error('Failed to fetch admin data:', err);
+            removeAuthToken();
+            navigate('/login');
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     };
 
     // Generic Ayar Güncelleme (Tekli - Toggle için)
@@ -80,22 +92,13 @@ const AdminPanel: React.FC = () => {
         // Optimistic Update
         setSettings(prev => ({ ...prev, [key]: value }));
 
-        // Check if setting exists first to decide insert vs update
-        const { data: existing } = await supabase.from('settings').select('*').eq('key', key).single();
-
-        let error;
-        if (existing) {
-            const res = await supabase.from('settings').update({ value: value }).eq('key', key);
-            error = res.error;
-        } else {
-            const res = await supabase.from('settings').insert([{ key: key, value: value }]);
-            error = res.error;
-        }
-
-        if (error) {
+        try {
+            await apiClient.post('/api/settings', { key, value });
+        } catch (error: any) {
             console.error('Ayar güncellenemedi:', error);
-            fetchData(); // Revert
             alert('Ayar güncellenemedi: ' + error.message);
+            // Revert
+            fetchData();
         }
     };
 
@@ -103,13 +106,17 @@ const AdminPanel: React.FC = () => {
     const handleSaveFestivalSettings = async (e: React.FormEvent) => {
         e.preventDefault();
 
-        // Save all keys
-        for (const [key, value] of Object.entries(festivalForm)) {
-            await updateSetting(key, value);
-        }
+        try {
+            // Save all keys
+            for (const [key, value] of Object.entries(festivalForm)) {
+                await updateSetting(key, value);
+            }
 
-        setIsFestivalSettingsOpen(false);
-        alert('Festival ayarları güncellendi.');
+            setIsFestivalSettingsOpen(false);
+            alert('Festival ayarları güncellendi.');
+        } catch (err: any) {
+            alert('Hata oluştu: ' + err.message);
+        }
     };
 
     const openFestivalSettings = () => {
@@ -124,88 +131,83 @@ const AdminPanel: React.FC = () => {
 
     // Üye Listesini İndir
     const downloadMembersCSV = async () => {
-        const { data, error } = await supabase.from('members').select('*');
-
-        if (error) {
-            alert('Üye listesi çekilemedi: ' + error.message);
-            return;
-        }
-
-        if (!data || data.length === 0) {
-            alert('İndirilecek üye kaydı bulunamadı.');
-            return;
-        }
-
-        // CSV Convert with BOM for Excel Turkish character support
-        const headers = Object.keys(data[0]);
-        const csvRows = [
-            headers.join(';'), // Header Row (semicolon for Excel TR)
-            ...data.map(row => headers.map(fieldName => {
-                let cell = row[fieldName] === null ? '' : String(row[fieldName]);
-                // Handle special characters by wrapping in quotes
-                if (cell.search(/("|;|\n)/g) >= 0) cell = `"${cell.replace(/"/g, '""')}"`;
-                return cell;
-            }).join(';'))
-        ];
-
-        // Add BOM for UTF-8 Excel support
-        const BOM = '\uFEFF';
-        const csvContent = BOM + csvRows.join('\r\n');
-        const fileName = `uyeler_listesi_${new Date().toISOString().slice(0, 10)}.csv`;
-
-        // Try modern File System Access API (shows save dialog)
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-
         try {
-            // @ts-ignore - File System Access API
-            if (window.showSaveFilePicker) {
-                // @ts-ignore
-                const handle = await window.showSaveFilePicker({
-                    suggestedName: fileName,
-                    types: [{
-                        description: 'CSV Dosyası',
-                        accept: { 'text/csv': ['.csv'] }
-                    }]
-                });
-                const writable = await handle.createWritable();
-                await writable.write(blob);
-                await writable.close();
+            const res = await apiClient.get('/api/members');
+
+            if (!res.success || !res.data) {
+                alert('Üye listesi çekilemedi.');
                 return;
             }
-        } catch (err) {
-            // User cancelled or API not supported, fall back
-            console.log('Save picker cancelled or not supported');
-        }
 
-        // Fallback for older browsers
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(url);
+            const data = res.data;
+
+            if (data.length === 0) {
+                alert('İndirilecek üye kaydı bulunamadı.');
+                return;
+            }
+
+            // CSV Convert with BOM for Excel Turkish character support
+            const headers = Object.keys(data[0]);
+            const csvRows = [
+                headers.join(';'), // Header Row (semicolon for Excel TR)
+                ...data.map((row: any) => headers.map(fieldName => {
+                    let cell = row[fieldName] === null ? '' : String(row[fieldName]);
+                    // Handle special characters by wrapping in quotes
+                    if (cell.search(/("|;|\n)/g) >= 0) cell = `"${cell.replace(/"/g, '""')}"`;
+                    return cell;
+                }).join(';'))
+            ];
+
+            // Add BOM for UTF-8 Excel support
+            const BOM = '\uFEFF';
+            const csvContent = BOM + csvRows.join('\r\n');
+            const fileName = `uyeler_listesi_${new Date().toISOString().slice(0, 10)}.csv`;
+
+            // Try modern File System Access API (shows save dialog)
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+
+            try {
+                // @ts-ignore - File System Access API
+                if (window.showSaveFilePicker) {
+                    // @ts-ignore
+                    const handle = await window.showSaveFilePicker({
+                        suggestedName: fileName,
+                        types: [{
+                            description: 'CSV Dosyası',
+                            accept: { 'text/csv': ['.csv'] }
+                        }]
+                    });
+                    const writable = await handle.createWritable();
+                    await writable.write(blob);
+                    await writable.close();
+                    return;
+                }
+            } catch (err) {
+                // User cancelled or API not supported, fall back
+                console.log('Save picker cancelled or not supported');
+            }
+
+            // Fallback for older browsers
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = fileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            window.URL.revokeObjectURL(url);
+        } catch (err: any) {
+            alert('Üye listesi çekilemedi: ' + err.message);
+        }
     };
 
     // Oturum kontrolü
     useEffect(() => {
-        supabase.auth.getSession().then(({ data: { session } }) => {
-            setSession(session);
-            if (!session) navigate('/login');
-            else fetchData();
-        });
-
-        const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-            setSession(session);
-            if (!session) navigate('/login');
-        });
-
-        return () => subscription.unsubscribe();
+        fetchData();
     }, [navigate]);
 
-    const handleLogout = async () => {
-        await supabase.auth.signOut();
+    const handleLogout = () => {
+        removeAuthToken();
         navigate('/login');
     };
 
@@ -217,11 +219,11 @@ const AdminPanel: React.FC = () => {
     // Gerçek silme işlemi
     const confirmDelete = async () => {
         if (!deleteConfirm.id) return;
-        const { error } = await supabase.from('plays').delete().eq('id', deleteConfirm.id);
-        if (!error) {
+        try {
+            await apiClient.delete(`/api/plays/${deleteConfirm.id}`);
             fetchData();
-        } else {
-            alert('Hata: ' + error.message);
+        } catch (err: any) {
+            alert('Hata: ' + err.message);
         }
         setDeleteConfirm({ open: false, id: null });
     };
@@ -240,50 +242,39 @@ const AdminPanel: React.FC = () => {
 
         let finalImageUrl = formData.image_url;
 
-        // Dosya yükleme varsa
-        if (selectedFile) {
-            const fileExt = selectedFile.name.split('.').pop();
-            const fileName = `${Date.now()}.${fileExt}`;
-            const filePath = `${fileName}`;
+        try {
+            // Dosya yükleme varsa
+            if (selectedFile) {
+                const formDataFile = new FormData();
+                formDataFile.append('image', selectedFile);
 
-            // 'posters' bucket'ına yükle
-            const { error: uploadError } = await supabase.storage
-                .from('posters')
-                .upload(filePath, selectedFile);
-
-            if (uploadError) {
-                alert('Kapak görseli yüklenirken hata oluştu: ' + uploadError.message);
-                setUploading(false);
-                return;
+                const uploadRes = await apiClient.post('/api/upload', formDataFile, true);
+                if (uploadRes.success && uploadRes.url) {
+                    finalImageUrl = uploadRes.url;
+                } else {
+                    throw new Error('Dosya yükleme cevabı geçersiz.');
+                }
             }
 
-            // URL'i al
-            const { data } = supabase.storage.from('posters').getPublicUrl(filePath);
-            finalImageUrl = data.publicUrl;
-        }
+            const payload = {
+                ...formData,
+                image_url: finalImageUrl
+            };
 
-        const payload = {
-            ...formData,
-            image_url: finalImageUrl
-        };
+            if (editingPlay) {
+                await apiClient.put(`/api/plays/${editingPlay.id}`, payload);
+                alert('Oyun güncellendi!');
+            } else {
+                await apiClient.post('/api/plays', payload);
+                alert('Oyun eklendi!');
+            }
 
-        let resultError = null;
-        if (editingPlay) {
-            const { error } = await supabase.from('plays').update(payload).eq('id', editingPlay.id);
-            resultError = error;
-        } else {
-            const { error } = await supabase.from('plays').insert([payload]);
-            resultError = error;
-        }
-
-        setUploading(false);
-
-        if (!resultError) {
-            alert(editingPlay ? 'Oyun güncellendi!' : 'Oyun eklendi!');
             closeModal();
             fetchData();
-        } else {
-            alert('Veritabanı hatası: ' + resultError.message);
+        } catch (error: any) {
+            alert('Hata oluştu: ' + error.message);
+        } finally {
+            setUploading(false);
         }
     };
 
@@ -325,7 +316,7 @@ const AdminPanel: React.FC = () => {
                     </div>
                 </div>
                 <div className="flex items-center gap-4">
-                    <span className="text-sm text-gray-400">{session?.user?.email}</span>
+                    <span className="text-sm text-gray-400">{userEmail}</span>
                     <button onClick={handleLogout} className="flex items-center gap-2 text-sm text-gray-300 hover:text-red-500 transition-colors">
                         <LogOut size={16} /> Çıkış
                     </button>

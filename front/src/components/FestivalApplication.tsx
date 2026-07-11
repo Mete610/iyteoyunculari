@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ArrowLeft, Send, Upload, User, Phone, Mail, FileText, Calendar, Clock, Monitor, Users, AlertCircle } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { supabase } from '../supabaseClient';
+import { apiClient } from '../apiClient';
 
 interface FormData {
     university: string;
@@ -26,8 +26,6 @@ interface FormData {
     additionalNotes: string;
     poster: File | null;
 }
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001';
 
 // Standalone components to prevent re-renders on typing
 const InputLabel = ({ children, icon: Icon }: { children: React.ReactNode, icon?: any }) => (
@@ -118,22 +116,26 @@ const FestivalApplication: React.FC = () => {
 
     useEffect(() => {
         const fetchSettings = async () => {
-            const { data } = await supabase.from('settings').select('*');
-            if (data) {
-                const settingsMap: any = {};
-                data.forEach(item => settingsMap[item.key] = item.value);
+            try {
+                const res = await apiClient.get('/api/settings');
+                if (res.success && res.data) {
+                    const settingsMap = res.data;
 
-                setConfig({
-                    active: settingsMap['festival_active'] !== false && settingsMap['festival_active'] !== 'false', // Default true
-                    dateRange: settingsMap['festival_date_range'] || '6-10 Nisan 2025',
-                    unavailableOptions: settingsMap['festival_unavailable_options']
-                        ? settingsMap['festival_unavailable_options'].split(',').map((s: string) => s.trim())
-                        : ['6 Nisan', '7 Nisan', '8 Nisan', '9 Nisan', '10 Nisan'],
-                    heroImage: settingsMap['festival_hero_image'] || '',
-                    stagePlanImage: settingsMap['festival_stage_plan_image'] || 'https://lh7-rt.googleusercontent.com/formsz/AN7BsVCyQImIuzV14qk69yL-YO_q9MvnXndZxCOas1r_LAPxUND5ldqFOf4JERo8l33E0NsZkqB8xU9mN1KkFKhfKcG95sDG1Brm-9H3ZmXkdxpxnzBrV0d_sxO6sBRFeouaCf__ybrpWGrOUzV22Iv3T9Wus7D-6tJrC7gvghlMRg-x43jmFCw-va4VFt8z9W3BhRKC_3uRxR16N1nE=w740?key=QdR8Hegmu-INhepQJayKfw'
-                });
+                    setConfig({
+                        active: settingsMap['festival_active'] !== false, // Default true
+                        dateRange: settingsMap['festival_date_range'] || '6-10 Nisan 2025',
+                        unavailableOptions: settingsMap['festival_unavailable_options']
+                            ? settingsMap['festival_unavailable_options'].split(',').map((s: string) => s.trim())
+                            : ['6 Nisan', '7 Nisan', '8 Nisan', '9 Nisan', '10 Nisan'],
+                        heroImage: settingsMap['festival_hero_image'] || '',
+                        stagePlanImage: settingsMap['festival_stage_plan_image'] || 'https://lh7-rt.googleusercontent.com/formsz/AN7BsVCyQImIuzV14qk69yL-YO_q9MvnXndZxCOas1r_LAPxUND5ldqFOf4JERo8l33E0NsZkqB8xU9mN1KkFKhfKcG95sDG1Brm-9H3ZmXkdxpxnzBrV0d_sxO6sBRFeouaCf__ybrpWGrOUzV22Iv3T9Wus7D-6tJrC7gvghlMRg-x43jmFCw-va4VFt8z9W3BhRKC_3uRxR16N1nE=w740?key=QdR8Hegmu-INhepQJayKfw'
+                    });
+                }
+            } catch (err) {
+                console.error('Error fetching settings:', err);
+            } finally {
+                setLoading(false);
             }
-            setLoading(false);
         };
         fetchSettings();
     }, []);
@@ -177,23 +179,13 @@ const FestivalApplication: React.FC = () => {
                 formDataToSend.append('poster', poster);
             }
 
-            const response = await fetch(`${API_URL}/api/festival-application`, {
-                method: 'POST',
-                body: formDataToSend  // FormData kullanıldığında Content-Type otomatik ayarlanır
-            });
+            const result = await apiClient.post('/api/festival-application', formDataToSend, true);
 
-            const result = await response.json();
-
-            if (response.ok) {
-                setSubmitStatus('success');
-                setSubmitMessage(result.message || 'Başvurunuz başarıyla alındı!');
-            } else {
-                setSubmitStatus('error');
-                setSubmitMessage(result.error || 'Bir hata oluştu.');
-            }
-        } catch (err) {
+            setSubmitStatus('success');
+            setSubmitMessage(result.message || 'Başvurunuz başarıyla alındı!');
+        } catch (err: any) {
             setSubmitStatus('error');
-            setSubmitMessage('Sunucuya bağlanılamadı. Lütfen tekrar deneyin.');
+            setSubmitMessage(err.message || 'Bir hata oluştu.');
         } finally {
             setSubmitting(false);
         }

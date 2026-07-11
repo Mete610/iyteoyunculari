@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Ticket } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { supabase } from '../supabaseClient';
+import { apiClient } from '../apiClient';
 import background from '../assets/iyteoyuncularıwebarkaplan.jpg';
 
 const Hero: React.FC = () => {
@@ -9,29 +9,20 @@ const Hero: React.FC = () => {
 
     useEffect(() => {
         const fetchSettings = async () => {
-            const { data } = await supabase
-                .from('settings')
-                .select('value')
-                .eq('key', 'festival_active')
-                .single();
-
-            if (data) {
-                setIsFestivalActive(data.value);
+            try {
+                const res = await apiClient.get('/api/settings');
+                if (res.success && res.data) {
+                    setIsFestivalActive(res.data.festival_active !== false);
+                }
+            } catch (err) {
+                console.error('Error fetching settings on Hero:', err);
             }
         };
         fetchSettings();
 
-        // Gerçek zamanlı dinleme (Opsiyonel ama hoş olur)
-        const subscription = supabase
-            .channel('public:settings')
-            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'settings', filter: 'key=eq.festival_active' }, (payload) => {
-                setIsFestivalActive(payload.new.value);
-            })
-            .subscribe();
-
-        return () => {
-            supabase.removeChannel(subscription);
-        };
+        // Check settings periodically as a fallback to realtime
+        const interval = setInterval(fetchSettings, 30000);
+        return () => clearInterval(interval);
     }, []);
 
     return (

@@ -5,18 +5,20 @@ const multer = require('multer');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { Resend } = require('resend');
-const { createClient } = require('@supabase/supabase-js');
+
+const { db, initializeDatabase } = require('./db');
+const { uploadToImgBB } = require('./imgbb');
+const { authenticateToken, generateToken } = require('./auth');
 
 const app = express();
 const resend = new Resend(process.env.RESEND_API_KEY);
 const TARGET_EMAIL = process.env.TARGET_EMAIL;
 const PORT = process.env.PORT || 3001;
 
-// Supabase client
-const supabase = createClient(
-    process.env.SUPABASE_URL,
-    process.env.SUPABASE_SERVICE_KEY
-);
+// Initialize Database on Startup
+initializeDatabase().catch(err => {
+    console.error('Failed to initialize database:', err);
+});
 
 // ==========================================
 // 🔒 GÜVENLİK MİDDLEWARE'LERİ
@@ -27,7 +29,6 @@ app.use(helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 
-// CORS - Sadece izin verilen originler
 // CORS - Sadece izin verilen originler
 const allowedOrigins = [
     'http://localhost:5173',
@@ -43,7 +44,7 @@ app.use(cors({
         // Allow requests with no origin (mobile apps, Postman, etc.)
         if (!origin) return callback(null, true);
 
-        // Vercel preiview/production domainlerine izin ver
+        // Vercel preview/production domainlerine izin ver
         if (origin.endsWith('.vercel.app')) {
             return callback(null, true);
         }
@@ -61,7 +62,7 @@ app.use(cors({
 // Rate Limiters
 const generalLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 dakika
-    max: 100, // IP başına 100 istek
+    max: 200, // IP başına 200 istek
     message: { error: 'Çok fazla istek gönderdiniz. Lütfen 15 dakika bekleyin.' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -70,7 +71,7 @@ const generalLimiter = rateLimit({
 // E-posta formları için daha sıkı limit (spam koruması)
 const emailLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 saat
-    max: 5, // IP başına saatte 5 e-posta
+    max: 10, // IP başına saatte 10 e-posta
     message: { error: 'Çok fazla form gönderdiniz. Lütfen 1 saat sonra tekrar deneyin.' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -79,7 +80,7 @@ const emailLimiter = rateLimit({
 // Festival başvurusu için limit
 const festivalLimiter = rateLimit({
     windowMs: 24 * 60 * 60 * 1000, // 24 saat
-    max: 3, // IP başına günde 3 başvuru
+    max: 10, // IP başına günde 10 başvuru
     message: { error: 'Günlük başvuru limitine ulaştınız. Lütfen yarın tekrar deneyin.' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -115,7 +116,7 @@ const isValidEmail = (email) => {
 // Multer config - memory storage for handling uploads
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit (düşürüldü)
+    limits: { fileSize: 100 * 1024 * 1024 }, // Allowed up to 100MB
     fileFilter: (req, file, cb) => {
         const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf'];
         if (allowedTypes.includes(file.mimetype)) {
@@ -130,19 +131,11 @@ const upload = multer({
 // 📡 API ENDPOINTS
 // ==========================================
 
-// Health check (Keep-Alive for Supabase)
+// Health check (Keep-Alive for API and DB)
 app.get('/api/health', async (req, res) => {
     try {
-        // Supabase'e basit bir sorgu atarak uyanık tutuyoruz
-        const { data, error } = await supabase
-            .from('settings')
-            .select('key')
-            .limit(1)
-            .single();
-
-        if (error && error.code !== 'PGRST116') { // PGRST116: veri bulunamadı hatası (önemsiz)
-            throw error;
-        }
+        // Query settings to verify db connectivity
+        const result = await db.execute("SELECT key FROM settings LIMIT 1");
 
         res.json({
             status: 'ok',
@@ -156,6 +149,203 @@ app.get('/api/health', async (req, res) => {
             message: error.message,
             timestamp: new Date().toISOString()
         });
+    }
+});
+
+// Admin Login
+app.post('/api/auth/login', async (req, res) => {
+    try {
+        const { email, password } = req.body;
+        const adminEmail = process.env.ADMIN_EMAIL;
+        const adminPassword = process.env.ADMIN_PASSWORD;
+
+        if (!adminEmail || !adminPassword) {
+            console.error('❌ Error: ADMIN_EMAIL or ADMIN_PASSWORD not configured in production environment.');
+            return res.status(500).json({ error: 'Sunucu giriş konfigürasyonu eksik.' });
+        }
+
+        if (email === adminEmail && password === adminPassword) {
+            const token = generateToken({ email: adminEmail });
+            return res.json({ success: true, token });
+        } else {
+            return res.status(401).json({ error: 'Giriş başarısız. Lütfen bilgilerinizi kontrol edin.' });
+        }
+    } catch (err) {
+        console.error('Login error:', err);
+        res.status(500).json({ error: 'Sunucu hatası.' });
+    }
+});
+
+// Verify token validity
+app.get('/api/auth/verify', authenticateToken, (req, res) => {
+    res.json({ success: true, user: req.user });
+});
+
+// Get Plays (Public)
+app.get('/api/plays', async (req, res) => {
+    try {
+        const result = await db.execute("SELECT * FROM plays ORDER BY id ASC");
+        res.json({ success: true, data: result.rows });
+    } catch (err) {
+        console.error('Get plays error:', err);
+        res.status(500).json({ error: 'Oyun verileri yüklenirken hata oluştu.' });
+    }
+});
+
+// Create Play (Admin Only)
+app.post('/api/plays', authenticateToken, async (req, res) => {
+    try {
+        const { title, play_date, image_url, short_description, long_description, status, director, youtube_id } = req.body;
+
+        if (!title || !play_date || !image_url || !short_description || !long_description || !status || !director) {
+            return res.status(400).json({ error: 'Lütfen tüm zorunlu alanları doldurun.' });
+        }
+
+        await db.execute({
+            sql: `INSERT INTO plays (title, play_date, image_url, short_description, long_description, status, director, youtube_id)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            args: [title, play_date, image_url, short_description, long_description, status, director, youtube_id || '']
+        });
+
+        res.json({ success: true, message: 'Oyun başarıyla eklendi!' });
+    } catch (err) {
+        console.error('Create play error:', err);
+        res.status(500).json({ error: 'Oyun eklenirken veritabanı hatası oluştu.' });
+    }
+});
+
+// Update Play (Admin Only)
+app.put('/api/plays/:id', authenticateToken, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { title, play_date, image_url, short_description, long_description, status, director, youtube_id } = req.body;
+
+        if (!title || !play_date || !image_url || !short_description || !long_description || !status || !director) {
+            return res.status(400).json({ error: 'Lütfen tüm zorunlu alanları doldurun.' });
+        }
+
+        await db.execute({
+            sql: `UPDATE plays
+                  SET title = ?, play_date = ?, image_url = ?, short_description = ?, long_description = ?, status = ?, director = ?, youtube_id = ?
+                  WHERE id = ?`,
+            args: [title, play_date, image_url, short_description, long_description, status, director, youtube_id || '', id]
+        });
+
+        res.json({ success: true, message: 'Oyun başarıyla güncellendi!' });
+    } catch (err) {
+        console.error('Update play error:', err);
+        res.status(500).json({ error: 'Oyun güncellenirken veritabanı hatası oluştu.' });
+    }
+});
+
+// Delete Play (Admin Only)
+app.delete('/api/plays/:id', authenticateToken, async (req, res) => {
+    try {
+        const { id } = req.params;
+        await db.execute({
+            sql: "DELETE FROM plays WHERE id = ?",
+            args: [id]
+        });
+        res.json({ success: true, message: 'Oyun başarıyla silindi!' });
+    } catch (err) {
+        console.error('Delete play error:', err);
+        res.status(500).json({ error: 'Oyun silinirken veritabanı hatası oluştu.' });
+    }
+});
+
+// Upload Poster/Image directly (Admin Only to prevent abuse)
+app.post('/api/upload', authenticateToken, upload.single('image'), async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ error: 'Dosya yüklenmedi.' });
+        }
+
+        const imageUrl = await uploadToImgBB(req.file.buffer, req.file.originalname);
+        res.json({ success: true, url: imageUrl });
+    } catch (err) {
+        console.error('Upload handler error:', err);
+        res.status(500).json({ error: 'Görsel yüklenemedi: ' + err.message });
+    }
+});
+
+// Get Settings (Public)
+app.get('/api/settings', async (req, res) => {
+    try {
+        const result = await db.execute("SELECT * FROM settings");
+        // Convert array of rows back to key-value object
+        const settingsMap = {};
+        result.rows.forEach(row => {
+            let parsedVal = row.value;
+            if (parsedVal === 'true') parsedVal = true;
+            if (parsedVal === 'false') parsedVal = false;
+            settingsMap[row.key] = parsedVal;
+        });
+        res.json({ success: true, data: settingsMap });
+    } catch (err) {
+        console.error('Get settings error:', err);
+        res.status(500).json({ error: 'Ayarlar yüklenirken hata oluştu.' });
+    }
+});
+
+// Update/Insert Setting (Admin Only)
+app.post('/api/settings', authenticateToken, async (req, res) => {
+    try {
+        const { key, value } = req.body;
+        if (!key) {
+            return res.status(400).json({ error: 'Key alanı zorunludur.' });
+        }
+
+        const strValue = String(value);
+
+        await db.execute({
+            sql: `INSERT INTO settings (key, value) VALUES (?, ?)
+                  ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            args: [key, strValue]
+        });
+
+        res.json({ success: true, message: 'Ayar başarıyla güncellendi!' });
+    } catch (err) {
+        console.error('Update settings error:', err);
+        res.status(500).json({ error: 'Ayar güncellenirken veritabanı hatası oluştu.' });
+    }
+});
+
+// Get Members (Admin Only)
+app.get('/api/members', authenticateToken, async (req, res) => {
+    try {
+        const result = await db.execute("SELECT * FROM members ORDER BY id DESC");
+        res.json({ success: true, data: result.rows });
+    } catch (err) {
+        console.error('Get members error:', err);
+        res.status(500).json({ error: 'Üye listesi çekilirken hata oluştu.' });
+    }
+});
+
+// Join Community & DB Save (Public)
+app.post('/api/join', async (req, res) => {
+    try {
+        const { fullName, studentId, phone, email } = req.body;
+
+        // Validation
+        if (!fullName || !studentId || !email) {
+            return res.status(400).json({ error: 'Zorunlu alanlar eksik.' });
+        }
+
+        if (!isValidEmail(email)) {
+            return res.status(400).json({ error: 'Geçerli bir e-posta adresi girin.' });
+        }
+
+        // Save to Database
+        await db.execute({
+            sql: `INSERT INTO members (full_name, student_id, phone, email, created_at)
+                  VALUES (?, ?, ?, ?, ?)`,
+            args: [fullName, studentId, phone || '', email, new Date().toISOString()]
+        });
+
+        res.json({ success: true, message: 'Aramıza hoş geldin! Başvurun başarıyla kaydedildi.' });
+    } catch (err) {
+        console.error('Join DB error:', err);
+        res.status(500).json({ error: 'Başvuru kaydedilirken veritabanı hatası oluştu.' });
     }
 });
 
@@ -239,24 +429,12 @@ app.post('/api/festival-application', festivalLimiter, upload.single('poster'), 
             return res.status(400).json({ error: 'Geçerli bir e-posta adresi girin.' });
         }
 
-        // Upload poster to Supabase Storage if provided
+        // Upload poster to ImgBB if provided
         if (req.file) {
-            const fileName = `festival-posters/${Date.now()}-${req.file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
-
-            const { data: uploadData, error: uploadError } = await supabase.storage
-                .from('festival-applications')
-                .upload(fileName, req.file.buffer, {
-                    contentType: req.file.mimetype,
-                    upsert: false
-                });
-
-            if (uploadError) {
-                console.error('Supabase upload error:', uploadError);
-            } else {
-                const { data: urlData } = supabase.storage
-                    .from('festival-applications')
-                    .getPublicUrl(fileName);
-                posterUrl = urlData?.publicUrl;
+            try {
+                posterUrl = await uploadToImgBB(req.file.buffer, req.file.originalname);
+            } catch (uploadError) {
+                console.error('ImgBB poster upload error:', uploadError);
             }
         }
 
@@ -463,7 +641,7 @@ app.post('/api/join-notification', emailLimiter, async (req, res) => {
                         </tr>
                     </table>
                     <p style="margin-top: 20px; color: #666; font-size: 12px;">
-                        Bu başvuru Supabase'e de kaydedilmiştir.<br>
+                        Bu başvuru veritabanına da kaydedilmiştir.<br>
                         Tarih: ${new Date().toLocaleString('tr-TR')}
                     </p>
                 </div>
@@ -490,5 +668,5 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, () => {
     console.log(`🎭 İYTE Oyuncuları API çalışıyor: http://localhost:${PORT}`);
-    console.log('🔒 Güvenlik önlemleri aktif: Helmet, Rate Limiter, XSS Koruması');
+    console.log('🔒 Güvenlik önlemleri aktif: Helmet, Rate Limiter, XSS Koruması, JWT');
 });

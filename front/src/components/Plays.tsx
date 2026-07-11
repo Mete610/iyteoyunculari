@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Youtube, AlertCircle } from 'lucide-react';
-import { supabase } from '../supabaseClient';
+import { apiClient } from '../apiClient';
 import PlayDetailModal from './PlayDetailModal';
 import type { Play } from '../types';
 
@@ -17,15 +17,10 @@ const Plays: React.FC = () => {
     const fetchPlays = async () => {
         try {
             setLoading(true);
-            const { data, error } = await supabase
-                .from('plays')
-                .select('*')
-                .order('id', { ascending: true });
+            const res = await apiClient.get('/api/plays');
 
-            if (error) throw error;
-
-            if (data) {
-                setPlays(data);
+            if (res.success && res.data) {
+                setPlays(res.data);
             }
         } catch (err: any) {
             setError('Oyun verileri yüklenirken bir hata oluştu.');

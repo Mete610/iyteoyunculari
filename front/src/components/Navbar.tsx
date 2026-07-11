@@ -3,7 +3,7 @@ import { Menu, X, Lock, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import ScrollLink from './ScrollLink';
 import toplulukLogo from '../assets/topluluklogo.svg';
-import { supabase } from '../supabaseClient';
+import { apiClient } from '../apiClient';
 
 const Navbar: React.FC = () => {
     const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -19,26 +19,23 @@ const Navbar: React.FC = () => {
 
         // Settings Fetcher
         const fetchSettings = async () => {
-            const { data } = await supabase
-                .from('settings')
-                .select('value')
-                .eq('key', 'join_active')
-                .single();
-            if (data) setIsJoinActive(data.value);
+            try {
+                const res = await apiClient.get('/api/settings');
+                if (res.success && res.data) {
+                    setIsJoinActive(res.data.join_active !== false);
+                }
+            } catch (err) {
+                console.error('Error fetching settings on Navbar:', err);
+            }
         };
         fetchSettings();
 
-        // Realtime Subscription
-        const subscription = supabase
-            .channel('public:settings:navbar')
-            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'settings', filter: 'key=eq.join_active' }, (payload) => {
-                setIsJoinActive(payload.new.value);
-            })
-            .subscribe();
+        // Check settings periodically as a fallback to realtime
+        const interval = setInterval(fetchSettings, 30000);
 
         return () => {
             window.removeEventListener('scroll', handleScroll);
-            supabase.removeChannel(subscription);
+            clearInterval(interval);
         };
     }, []);
 

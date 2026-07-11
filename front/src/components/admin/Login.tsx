@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { supabase } from '../../supabaseClient';
 import { useNavigate, Link } from 'react-router-dom';
 import { Lock, ArrowLeft } from 'lucide-react';
+import { apiClient, setAuthToken } from '../../apiClient';
 
 const Login: React.FC = () => {
     const [email, setEmail] = useState('');
@@ -15,17 +15,18 @@ const Login: React.FC = () => {
         setLoading(true);
         setError(null);
 
-        const { error } = await supabase.auth.signInWithPassword({
-            email,
-            password,
-        });
-
-        if (error) {
-            setError('Giriş başarısız. Lütfen bilgilerinizi kontrol edin.');
+        try {
+            const res = await apiClient.post('/api/auth/login', { email, password });
+            if (res.success && res.token) {
+                setAuthToken(res.token);
+                navigate('/admin');
+            } else {
+                setError('Giriş başarısız. Bilgilerinizi kontrol edin.');
+            }
+        } catch (err: any) {
+            setError(err.message || 'Giriş başarısız. Lütfen bilgilerinizi kontrol edin.');
+        } finally {
             setLoading(false);
-        } else {
-            // Başarılı giriş
-            navigate('/admin');
         }
     };
 
