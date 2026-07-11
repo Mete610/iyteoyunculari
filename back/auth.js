@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 
-const JWT_SECRET = process.env.JWT_SECRET;
+const JWT_SECRET = process.env.JWT_SECRET || 'IYTE_Oyunculari26_27';
 
 /**
  * Middleware to authenticate JWT token and populate req.user
